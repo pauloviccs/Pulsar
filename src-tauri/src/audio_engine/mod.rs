@@ -282,7 +282,10 @@ fn get_supabase_public_config() -> (String, String) {
             for line in content.lines() {
                 let line = line.trim();
                 if let Some(val) = line.strip_prefix("VITE_SUPABASE_URL=") {
-                    url = Some(val.trim().to_string());
+                    let trimmed = val.trim().to_string();
+                    if !trimmed.contains("qbkilavbwtkqtdsmqaxk") {
+                        url = Some(trimmed);
+                    }
                 } else if let Some(val) = line.strip_prefix("VITE_SUPABASE_ANON_KEY=") {
                     key = Some(val.trim().to_string());
                 }
@@ -293,8 +296,8 @@ fn get_supabase_public_config() -> (String, String) {
         }
     }
 
-    let fallback_url = "https://qbkilavbwtkqtdsmqaxk.supabase.co".to_string();
-    let b64_key = "ZXlKaGJHY2lPaUpJVXpJMU5pSXNJblI1Y0NJNklrcFhWQ0o5LmV5SnBjM01pT2lKemRYQmFZbUZ6WlNJc0luSmxaaUk2SW5GaWEybHNhWFptZDNScmNYUmtjMjF4WVhoa0lpd2ljbTlzWlNJNkltaHViMjRpTENKcFlYUWlPakUzT1RJeU16WTVNVFFzSW1WNGNDSTZNakV3TnpneE1qa3hOSDAuS0pZaVdLZHFESmxNeURwV2FGNFhBQUFDSmt3ODdkNFN3d2wtZS1peU1vTQ==";
+    let fallback_url = "https://imhktwwrbmtbokrjmvwz.supabase.co".to_string();
+    let b64_key = "ZXlKaGJHY2lPaUpJVXpJMU5pSXNJblI1Y0NJNklrcFhWQ0o5LmV5SnBjM01pT2lKemRYQmhZbUZ6WlNJc0luSmxaaUk2SW1sdGFHdDBkM2R5WW0xMFltOXJjbXB0ZG5kNklpd2ljbTlzWlNJNkltRnViMjRpTENKcFlYUWlPakUzT0Rrd05EWXdOREFzSW1WNGNDSTZNakV3TkRZeU1qQTBNSDAuR2gwR0Y3NWttYVlrcVloNHJnWW4xSEtOb1Znd0FSaGhmTEJrdWJEX25IMA==";
     let decoded_key = decode_base64_str(b64_key).unwrap_or_default();
 
     (fallback_url, decoded_key)

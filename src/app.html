@@ -5,6 +5,11 @@
     <link rel="icon" href="%sveltekit.assets%/favicon.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Pulsar - Áudio & Música Local-First</title>
+    <script>
+      if (window.location.search.includes('island=1')) {
+        document.documentElement.classList.add('island-transparent');
+      }
+    </script>
     %sveltekit.head%
   </head>
   <body data-sveltekit-preload-data="hover">

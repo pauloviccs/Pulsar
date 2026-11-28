@@ -53,6 +53,13 @@ body {
   min-height: 100vh;
 }
 
+html.island-transparent,
+html.island-transparent body {
+  background: transparent !important;
+  background-color: transparent !important;
+  background-image: none !important;
+}
+
 /* Material Liquid Glass — Frosted Surface */
 .lq-glass-frost,
 .glass-panel,

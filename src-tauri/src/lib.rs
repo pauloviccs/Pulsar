@@ -14,12 +14,29 @@ mod youtube;
 use audio_engine::{start_proxy_server, StreamState};
 use db::Database;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager,
+    Emitter, Manager,
 };
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct IslandStatePayload {
+    pub track_title: String,
+    pub artist: String,
+    pub thumbnail_url: String,
+    pub is_playing: bool,
+    pub current_time: f64,
+    pub duration: f64,
+    pub has_track: bool,
+    pub minimize_to_tray: bool,
+}
+
+#[derive(Clone)]
+pub struct IslandSharedState {
+    pub payload: Arc<Mutex<IslandStatePayload>>,
+}
 
 #[derive(Clone)]
 pub struct TrayState {
@@ -61,18 +78,27 @@ pub fn run() {
         is_cancelled: Arc::new(AtomicBool::new(false)),
     };
 
+    let island_state = IslandSharedState {
+        payload: Arc::new(Mutex::new(IslandStatePayload::default())),
+    };
+
     tauri::Builder::default()
         .manage(db)
         .manage(stream_state)
         .manage(tray_state)
         .manage(import_state)
         .manage(cast_manager)
+        .manage(island_state)
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(island) = app.get_webview_window("dynamic-island") {
+                let _ = island.hide();
+            }
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
+                let _ = window.emit("island-control", "expand");
             }
         }))
         .setup(|app| {
@@ -91,13 +117,20 @@ pub fn run() {
                             app.exit(0);
                         }
                         "open" => {
+                            if let Some(island) = app.get_webview_window("dynamic-island") {
+                                let _ = island.hide();
+                            }
                             if let Some(window) = app.get_webview_window("main") {
                                 let _ = window.show();
                                 let _ = window.unminimize();
                                 let _ = window.set_focus();
+                                let _ = window.emit("island-control", "expand");
                             }
                         }
                         "hide_tray" => {
+                            if let Some(island) = app.get_webview_window("dynamic-island") {
+                                let _ = island.hide();
+                            }
                             if let Some(window) = app.get_webview_window("main") {
                                 let _ = window.hide();
                             }
@@ -125,10 +158,14 @@ pub fn run() {
                     } = event
                     {
                         let app = tray.app_handle();
+                        if let Some(island) = app.get_webview_window("dynamic-island") {
+                            let _ = island.hide();
+                        }
                         if let Some(window) = app.get_webview_window("main") {
                             let _ = window.show();
                             let _ = window.unminimize();
                             let _ = window.set_focus();
+                            let _ = window.emit("island-control", "expand");
                         }
                     }
                 });
@@ -161,6 +198,17 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "dynamic-island" {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    if let Some(main_win) = window.app_handle().get_webview_window("main") {
+                        let _ = main_win.show();
+                        let _ = main_win.unminimize();
+                        let _ = main_win.set_focus();
+                        let _ = main_win.emit("island-control", "expand");
+                    }
+                    return;
+                }
                 let tray_state = window.state::<TrayState>();
                 if tray_state.minimize_to_tray.load(Ordering::SeqCst) {
                     api.prevent_close();
@@ -199,6 +247,9 @@ pub fn run() {
             commands::save_track_direct,
             commands::set_playlist_tracks,
             commands::toggle_mini_player,
+            commands::update_island_state,
+            commands::get_island_state,
+            commands::island_control,
             commands::get_hide_dynamic_island,
             commands::set_hide_dynamic_island,
             commands::get_cache_info,

@@ -44,7 +44,7 @@ function saveCachedProfile(profile: UserProfile | null) {
     if (profile && !profile.id.startsWith('guest')) {
       localStorage.setItem('pulsar_cached_profile', JSON.stringify(profile));
     }
-  } catch {}
+  } catch { }
 }
 
 function translateAuthError(err: any): string {
@@ -71,6 +71,29 @@ function translateAuthError(err: any): string {
     return 'Por segurança, aguarde alguns instantes antes de solicitar outro e-mail de recuperação.';
   }
   return msg || 'Falha na autenticação.';
+}
+
+function normalizePresenceStatus(raw?: string | null): PresenceStatus {
+  if (raw === 'idle') return 'away';
+  if (raw === 'dnd') return 'busy';
+  if (raw === 'online' || raw === 'away' || raw === 'busy' || raw === 'offline') {
+    return raw;
+  }
+  return 'offline';
+}
+
+function normalizeProfileRow(data: any, followersCount = 0, followingCount = 0): UserProfile {
+  const presenceStatus = normalizePresenceStatus(data.presence_status || data.presence);
+  const trackTitle = data.current_track_title ?? data.listening_track_title ?? null;
+  return {
+    ...data,
+    presence: data.presence || presenceStatus,
+    presence_status: presenceStatus,
+    listening_track_title: trackTitle,
+    current_track_title: trackTitle,
+    followers_count: followersCount,
+    following_count: followingCount
+  };
 }
 
 let presenceHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -133,8 +156,8 @@ export const authActions = {
                 updated_at: new Date().toISOString()
               })
               .eq('id', prof.id)
-              .then(() => {});
-          } catch {}
+              .then(() => { });
+          } catch { }
         }
       });
     }
@@ -153,18 +176,21 @@ export const authActions = {
     }
 
     try {
-      const { data: { session } } = await supabase.auth.getSession();
+      const { data: { session }, error: sessionErr } = await supabase.auth.getSession();
       if (session?.user) {
         currentUser.set(session.user);
         await this.fetchProfile(session.user.id);
-      } else {
-        if (!cached) {
-          const hasSeenWelcome = typeof window !== 'undefined' ? localStorage.getItem('pulsar_has_seen_welcome') : 'true';
-          if (!hasSeenWelcome) {
-            isAuthModalOpen.set(true);
-          } else {
-            currentProfile.set(guestProfile);
-          }
+      } else if (!sessionErr) {
+        // Sem sessão válida no projeto Supabase ativo: remove cache antigo para evitar estado "logado fantasma"
+        if (typeof window !== 'undefined') {
+          localStorage.removeItem('pulsar_cached_profile');
+        }
+        currentUser.set(null);
+        const hasSeenWelcome = typeof window !== 'undefined' ? localStorage.getItem('pulsar_has_seen_welcome') : 'true';
+        if (!hasSeenWelcome) {
+          isAuthModalOpen.set(true);
+        } else {
+          currentProfile.set(guestProfile);
         }
       }
 
@@ -180,7 +206,10 @@ export const authActions = {
         } else {
           this.stopHeartbeat();
           currentUser.set(null);
-          if (!getCachedProfile()) {
+          if (event === 'SIGNED_OUT' && typeof window !== 'undefined') {
+            localStorage.removeItem('pulsar_cached_profile');
+          }
+          if (!getCachedProfile() || event === 'SIGNED_OUT') {
             currentProfile.set(guestProfile);
           }
         }
@@ -239,13 +268,9 @@ export const authActions = {
             ]);
             followersCount = followersRes.count || 0;
             followingCount = followingRes.count || 0;
-          } catch {}
+          } catch { }
 
-          const profileObj: UserProfile = {
-            ...data,
-            followers_count: followersCount,
-            following_count: followingCount
-          };
+          const profileObj: UserProfile = normalizeProfileRow(data, followersCount, followingCount);
 
           currentProfile.set(profileObj);
           saveCachedProfile(profileObj);
@@ -259,9 +284,10 @@ export const authActions = {
             syncEngine.startAutoSync(userId);
           });
 
-          // Carregar amigos, solicitações de amizade e notificações atualizadas
+          // Carregar amigos, solicitações de amizade, realtime e notificações atualizadas
           import('./socialStore').then(({ socialActions }) => {
             socialActions.loadFriends();
+            socialActions.subscribeToRealtime();
           });
           import('./notificationStore').then(({ notificationActions }) => {
             notificationActions.initNotifications();
@@ -479,13 +505,13 @@ export const authActions = {
           listening_artist: null,
           updated_at: new Date().toISOString()
         }).eq('id', prof.id);
-      } catch {}
+      } catch { }
     }
     import('../services/syncEngine').then(({ syncEngine }) => {
       syncEngine.stopAutoSync();
     });
     if (supabase) {
-      await supabase.auth.signOut().catch(() => {});
+      await supabase.auth.signOut().catch(() => { });
     }
     viewedProfile.set(null);
     currentUser.set(null);
@@ -550,12 +576,11 @@ export const authActions = {
             supabase.from('follows').select('following_id', { count: 'exact', head: true }).eq('follower_id', profileData.id)
           ]);
 
-          viewedProfile.update(curr => curr ? {
-            ...curr,
-            ...data,
-            followers_count: followersRes.count || 0,
-            following_count: followingRes.count || 0
-          } : null);
+          viewedProfile.update(curr => curr ? normalizeProfileRow(
+            { ...curr, ...data },
+            followersRes.count || 0,
+            followingRes.count || 0
+          ) : null);
         }
       } catch (e) {
         console.warn('[Pulsar Auth] Erro ao carregar perfil do criador:', e);

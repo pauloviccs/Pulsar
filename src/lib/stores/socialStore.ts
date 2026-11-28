@@ -51,7 +51,9 @@ export const PRESENCE_TTL_MS = 150_000;
 export function sanitizePresence(profile: any): { presence_status: PresenceStatus; current_track_title: string | null } {
   if (!profile) return { presence_status: 'offline', current_track_title: null };
 
-  const rawStatus: PresenceStatus = profile.presence_status || profile.presence || 'offline';
+  let rawStatus: PresenceStatus = profile.presence_status || profile.presence || 'offline';
+  if (rawStatus === 'idle') rawStatus = 'away';
+  else if (rawStatus === 'dnd') rawStatus = 'busy';
   const rawTrack = profile.current_track_title || profile.listening_track_title || null;
 
   if (rawStatus === 'offline') {
@@ -113,18 +115,28 @@ export const socialActions = {
     }
 
     try {
-      const { data, error } = await supabase
-        .from('friendships')
-        .select(`
-          id, user_id, friend_id, status, created_at,
-          friend:profiles!friendships_friend_id_fkey(
-            id, username, tag, display_name, avatar_url, presence_status, current_track_title, current_track_artist, updated_at
-          ),
-          user:profiles!friendships_user_id_fkey(
-            id, username, tag, display_name, avatar_url, presence_status, current_track_title, current_track_artist, updated_at
-          )
-        `)
-        .or(`user_id.eq.${prof.id},friend_id.eq.${prof.id}`);
+      const [{ data, error }, { data: followsData }] = await Promise.all([
+        supabase
+          .from('friendships')
+          .select(`
+            id, user_id, friend_id, status, created_at,
+            friend:profiles!friendships_friend_id_fkey(
+              id, username, tag, display_name, avatar_url, presence, listening_track_title, listening_artist, updated_at
+            ),
+            user:profiles!friendships_user_id_fkey(
+              id, username, tag, display_name, avatar_url, presence, listening_track_title, listening_artist, updated_at
+            )
+          `)
+          .or(`user_id.eq.${prof.id},friend_id.eq.${prof.id}`),
+        supabase
+          .from('follows')
+          .select('following_id')
+          .eq('follower_id', prof.id)
+      ]);
+
+      if (followsData) {
+        followingIds.set(followsData.map((r: any) => r.following_id));
+      }
 
       if (error) {
         // Se for erro de timeout ou cota, trata com elegância sem quebrar o app
@@ -137,8 +149,14 @@ export const socialActions = {
       const pending: Friendship[] = [];
 
       for (const row of (data as any[]) || []) {
-        const otherProfile: UserProfile = row.user_id === prof.id ? row.friend : row.user;
+        const otherProfile: UserProfile | null = row.user_id === prof.id ? row.friend : row.user;
+        if (!otherProfile) continue;
         const { presence_status, current_track_title } = sanitizePresence(otherProfile);
+        const normalizedProfile: UserProfile = {
+          ...otherProfile,
+          presence_status,
+          current_track_title
+        };
 
         const item: Friendship = {
           id: row.id,
@@ -153,7 +171,7 @@ export const socialActions = {
           friend_avatar: otherProfile?.avatar_url,
           presence_status,
           current_track_title,
-          friend_profile: otherProfile
+          friend_profile: normalizedProfile
         };
 
         if (row.status === 'accepted') {

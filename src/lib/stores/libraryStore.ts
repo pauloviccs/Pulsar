@@ -219,17 +219,26 @@ export const libraryActions = {
       if (tracks && tracks.length > 0) {
         selectedPlaylistTracks.set(tracks);
       } else {
-        // Se o SQLite não tem faixas (ex: playlist pública da comunidade), busca do Supabase
-        const { syncEngine } = await import('../services/syncEngine');
+        // Se o SQLite não tem faixas (ex: playlist da nuvem ainda não cacheada), busca do Supabase e salva no SQLite
+        const { syncEngine, persistPlaylistTracksToSqlite } = await import('../services/syncEngine');
         const cloudTracks = await syncEngine.fetchPlaylistTracks(playlistId);
         selectedPlaylistTracks.set(cloudTracks || []);
+        if (cloudTracks && cloudTracks.length > 0) {
+          playlists.update(list => list.map(p => p.id === playlistId ? { ...p, track_count: cloudTracks.length } : p));
+          selectedPlaylist.update(p => p && p.id === playlistId ? { ...p, track_count: cloudTracks.length } : p);
+          persistPlaylistTracksToSqlite(playlistId, cloudTracks).catch(() => {});
+        }
       }
     } catch (e) {
       console.error('[Pulsar DB] Erro ao carregar faixas da playlist local, tentando nuvem:', e);
       try {
-        const { syncEngine } = await import('../services/syncEngine');
+        const { syncEngine, persistPlaylistTracksToSqlite } = await import('../services/syncEngine');
         const cloudTracks = await syncEngine.fetchPlaylistTracks(playlistId);
         selectedPlaylistTracks.set(cloudTracks || []);
+        if (cloudTracks && cloudTracks.length > 0) {
+          playlists.update(list => list.map(p => p.id === playlistId ? { ...p, track_count: cloudTracks.length } : p));
+          persistPlaylistTracksToSqlite(playlistId, cloudTracks).catch(() => {});
+        }
       } catch {
         selectedPlaylistTracks.set([]);
       }

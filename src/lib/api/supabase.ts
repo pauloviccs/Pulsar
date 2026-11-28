@@ -3,18 +3,34 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 const DEFAULT_SUPABASE_URL = 'https://imhktwwrbmtbokrjmvwz.supabase.co';
 const DEFAULT_SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImltaGt0d3dyYm10Ym9rcmptdnd6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODkwNDYwNDAsImV4cCI6MjEwNDYyMjA0MH0.Gh0GF75kmaYkqYh4rgYn1HKNoVgwARhhfLBkubD_nH0';
 
+const DEAD_PROJECT_REFS = ['qbkilavbwtkqtdsmqaxk'];
+
+function isInvalidOrDeadUrl(url: string): boolean {
+  if (!url) return true;
+  return DEAD_PROJECT_REFS.some(ref => url.includes(ref));
+}
+
 // Obter credenciais de variáveis de ambiente, localStorage ou valores padrão do projeto
 export function getSupabaseCredentials(): { url: string; anonKey: string } {
-  const envUrl = import.meta.env.VITE_SUPABASE_URL || '';
-  const envKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+  const rawEnvUrl = import.meta.env.VITE_SUPABASE_URL || '';
+  const rawEnvKey = import.meta.env.VITE_SUPABASE_ANON_KEY || '';
+  const envUrl = isInvalidOrDeadUrl(rawEnvUrl) ? '' : rawEnvUrl;
+  const envKey = isInvalidOrDeadUrl(rawEnvUrl) ? '' : rawEnvKey;
 
   let localUrl = '';
   let localKey = '';
 
   if (typeof window !== 'undefined') {
     try {
-      localUrl = localStorage.getItem('pulsar_supabase_url') || '';
-      localKey = localStorage.getItem('pulsar_supabase_anon_key') || '';
+      const storedUrl = localStorage.getItem('pulsar_supabase_url') || '';
+      const storedKey = localStorage.getItem('pulsar_supabase_anon_key') || '';
+      if (storedUrl && isInvalidOrDeadUrl(storedUrl)) {
+        localStorage.removeItem('pulsar_supabase_url');
+        localStorage.removeItem('pulsar_supabase_anon_key');
+      } else {
+        localUrl = storedUrl;
+        localKey = storedKey;
+      }
     } catch {}
   }
 

@@ -90,6 +90,8 @@ pub async fn fetch_update_manifest(manifest_url: String) -> Result<serde_json::V
         .map_err(|e| format!("Falha ao inicializar cliente HTTP nativo: {}", e))?;
 
     let mut res = client.get(&clean_url)
+        .header("Cache-Control", "no-cache, no-store, must-revalidate")
+        .header("Pragma", "no-cache")
         .send()
         .await
         .map_err(|e| format!("Falha ao conectar no manifesto remoto ({}): {}", clean_url, e))?;

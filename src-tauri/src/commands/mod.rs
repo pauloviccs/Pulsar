@@ -1,7 +1,7 @@
 use crate::audio_engine::StreamState;
 use crate::db::{Database, PlaybackStateDTO, PlaylistDTO, TrackDTO};
 use crate::youtube::YouTubeSidecar;
-use crate::{ImportState, TrayState};
+use crate::{ImportState, IslandSharedState, IslandStatePayload, TrayState};
 use std::sync::atomic::Ordering;
 use tauri::{Emitter, Manager, State};
 
@@ -291,32 +291,150 @@ pub fn update_playlist(
     db.update_playlist(&id, &name, &description, final_cover.as_deref())
 }
 
+fn restore_main_window(app: &tauri::AppHandle) {
+    if let Some(island) = app.get_webview_window("dynamic-island") {
+        let _ = island.hide();
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_decorations(true);
+        let _ = window.set_always_on_top(false);
+        let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize {
+            width: 1100.0,
+            height: 720.0,
+        }));
+        let _ = window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize {
+            width: 800.0,
+            height: 550.0,
+        })));
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
 #[tauri::command]
 pub async fn toggle_mini_player(
     app: tauri::AppHandle,
     enable: bool,
     video_mode: bool,
 ) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("main") {
-        if enable {
-            let width = if video_mode { 460.0 } else { 380.0 };
-            let height = if video_mode { 360.0 } else { 62.0 };
+    if enable && !video_mode {
+        let main_monitor = app
+            .get_webview_window("main")
+            .and_then(|w| w.current_monitor().ok().flatten())
+            .or_else(|| app.primary_monitor().ok().flatten());
+
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.hide();
+        }
+
+        if let Some(island) = app.get_webview_window("dynamic-island") {
+            let _ = island.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+            let _ = island.set_shadow(false);
+            let _ = island.set_always_on_top(true);
+            let _ = island.unminimize();
+            let _ = island.show();
+            let _ = island.set_focus();
+        } else {
+            const ISLAND_WIDTH: f64 = 396.0;
+            const ISLAND_HEIGHT: f64 = 68.0;
+
+            let mut builder = tauri::WebviewWindowBuilder::new(
+                &app,
+                "dynamic-island",
+                tauri::WebviewUrl::App("?island=1".into()),
+            )
+            .title("Pulsar Dynamic Island")
+            .inner_size(ISLAND_WIDTH, ISLAND_HEIGHT)
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+            .focused(true);
+
+            if let Some(monitor) = main_monitor {
+                let scale = monitor.scale_factor();
+                let pos = monitor.position();
+                let size = monitor.size();
+                let logical_width = size.width as f64 / scale;
+                let logical_x = pos.x as f64 / scale + ((logical_width - ISLAND_WIDTH) / 2.0).max(0.0);
+                let logical_y = pos.y as f64 / scale + 18.0;
+                builder = builder.position(logical_x, logical_y);
+            } else {
+                builder = builder.center();
+            }
+
+            let island = builder.build().map_err(|e| e.to_string())?;
+            let _ = island.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+            let _ = island.set_shadow(false);
+        }
+        return Ok(());
+    }
+
+    if enable {
+        if let Some(island) = app.get_webview_window("dynamic-island") {
+            let _ = island.hide();
+        }
+        if let Some(window) = app.get_webview_window("main") {
             let _ = window.set_min_size::<tauri::Size>(None);
             let _ = window.set_decorations(false);
             let _ = window.set_always_on_top(true);
             window
-                .set_size(tauri::Size::Logical(tauri::LogicalSize { width, height }))
+                .set_size(tauri::Size::Logical(tauri::LogicalSize {
+                    width: 460.0,
+                    height: 360.0,
+                }))
                 .map_err(|e| e.to_string())?;
-        } else {
-            let _ = window.set_decorations(true);
-            let _ = window.set_always_on_top(false);
-            let _ = window
-                .set_size(tauri::Size::Logical(tauri::LogicalSize { width: 1100.0, height: 720.0 }));
-            let _ = window.set_min_size(Some(tauri::Size::Logical(tauri::LogicalSize {
-                width: 800.0,
-                height: 550.0,
-            })));
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
         }
+        return Ok(());
+    }
+
+    restore_main_window(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn update_island_state(
+    app: tauri::AppHandle,
+    island_state: State<'_, IslandSharedState>,
+    payload: IslandStatePayload,
+) -> Result<(), String> {
+    {
+        let mut guard = island_state
+            .payload
+            .lock()
+            .map_err(|e| format!("Falha ao atualizar estado da Dynamic Island: {}", e))?;
+        *guard = payload.clone();
+    }
+    if let Some(island) = app.get_webview_window("dynamic-island") {
+        let _ = island.emit("island-state-updated", payload);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_island_state(
+    island_state: State<'_, IslandSharedState>,
+) -> Result<IslandStatePayload, String> {
+    let guard = island_state
+        .payload
+        .lock()
+        .map_err(|e| format!("Falha ao ler estado da Dynamic Island: {}", e))?;
+    Ok(guard.clone())
+}
+
+#[tauri::command]
+pub fn island_control(app: tauri::AppHandle, action: String) -> Result<(), String> {
+    if action == "expand" {
+        restore_main_window(&app);
+    }
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit("island-control", action);
     }
     Ok(())
 }
@@ -342,26 +460,29 @@ pub fn set_hide_dynamic_island(
 }
 
 #[tauri::command]
-pub fn drag_window(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.start_dragging();
-    }
+pub fn drag_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    let _ = window.start_dragging();
     Ok(())
 }
 
 #[tauri::command]
-pub fn minimize_window(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("main") {
+pub fn minimize_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    if window.label() == "main" {
         let _ = window.set_always_on_top(false);
-        let _ = window.minimize();
     }
+    let _ = window.minimize();
     Ok(())
 }
 
 #[tauri::command]
-pub fn hide_to_tray(app: tauri::AppHandle) -> Result<(), String> {
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
+pub fn hide_to_tray(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    let _ = window.hide();
+    if window.label() == "dynamic-island" {
+        if let Some(main_win) = app.get_webview_window("main") {
+            let _ = main_win.hide();
+        }
+    } else if let Some(island) = app.get_webview_window("dynamic-island") {
+        let _ = island.hide();
     }
     Ok(())
 }

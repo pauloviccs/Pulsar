@@ -12,7 +12,7 @@
 
   <p align="center">
     <a href="https://github.com/pauloviccs/Pulsar/releases">
-      <img src="https://img.shields.io/badge/Versão-v0.2.9-FC7753?style=for-the-badge&logo=windows&logoColor=white" alt="Versão v0.2.9" />
+      <img src="https://img.shields.io/badge/Versão-v0.3.0-FC7753?style=for-the-badge&logo=windows&logoColor=white" alt="Versão v0.3.0" />
     </a>
     <img src="https://img.shields.io/badge/Pulsar%20Connect-Cast%20%7C%20UPnP%20%7C%20BT-66D7D1?style=for-the-badge&logo=airplayvideo&logoColor=09090D" alt="Pulsar Connect" />
     <img src="https://img.shields.io/badge/Spotify-Web%20API-1DB954?style=for-the-badge&logo=spotify&logoColor=white" alt="Spotify Web API" />
@@ -167,10 +167,10 @@ A música fica muito melhor compartilhada:
 
 ---
 
-### 📱 Blindagem Total para Monitores Pivotados e Telas Verticais
+### 🏝️ Dynamic Island Desktop Nativa (`DynamicIslandView.svelte`)
 
-* Usa um segundo monitor na vertical (9:16) para programar, codar ou ler chats?
-* O Pulsar conta com uma malha de layout responsiva onde **nenhum modal vaza**, nenhum botão de confirmação fica escondido e as capas se ajustam harmonicamente à altura da sua janela.
+* **Pílula Flutuante Apple-Style:** Quando em modo mini-player de áudio, o Pulsar se transforma em uma Dynamic Island compacta com barra de progresso na base e reflexos Liquid Glass.
+* **Movimentação Livre & Controles de Janela:** Arraste livremente entre monitores (`drag_window`), acesse o menu de contexto ou recolha direto para a barra de tarefas ou bandeja do sistema (System Tray), com alternância instantânea para o `MiniPlayerView.svelte` em modo vídeo.
 
 ---
 
@@ -186,7 +186,21 @@ Você não precisa compilar nem lidar com código para aproveitar o Pulsar.
 
 ## 📝 Patch Notes: O Que Há de Novo
 
-### 🌟 Versão Atual: `v0.2.9` *(Arquitetura Local-First, Recuperação de Senha Segura, Dynamic Island & Otimização de Egress Estilo Spotify)*
+### 🌟 Versão Atual: `v0.3.0` *(Reconexão Supabase Live, Dynamic Island Transparente, Paginação Completa & Alinhamento OTA)*
+
+* 🔌 **Reconexão Completa ao Supabase Ativo & Integridade da Biblioteca:**
+  * **Troca de Projeto & Limpeza Automática:** Cliente frontend (`supabase.ts`, `.env`) e backend Rust (`audio_engine/mod.rs`) reconectados ao projeto ativo `imhktwwrbmtbokrjmvwz`, descartando URLs antigas e limpando cache de sessão inválido em `authStore.ts`.
+  * **Paginação Completa (>1.000 Faixas) & Reparo de Playlists:** `syncEngine.ts` e `libraryStore.ts` agora paginam automaticamente bibliotecas e playlists grandes e reidratam playlists que apresentavam `0` faixas locais com flag de migração `pulsar_sync_v3_*`.
+  * **Correção Social & Em Alta na Comunidade:** `socialStore.ts` e `authStore.ts` passaram a consultar as colunas reais de perfil (`presence`, `listening_track_title`, `listening_artist`), enquanto as RPCs `get_community_trending_playlists` e `get_user_sync_state` foram endurecidas via `20261128_fix_sync_rpc_and_egress.sql`.
+* 🏝️ **Dynamic Island em Janela Dedicada e Fundo Transparente (`?island=1`):**
+  * **Zero Bordas Escuras ao Redor da Pílula:** A Dynamic Island agora roda em sua própria janela Tauri transparente sem sombra retangular do sistema (`transparent(true)`, `shadow(false)`, `Color(0,0,0,0)`) e CSS `html.island-transparent`, mantendo a cápsula em formato `rounded-full` com menu de contexto compacto.
+  * **Ponte IPC Bidirecional:** Sincronização em tempo real do estado de reprodução entre a janela principal oculta e a janela flutuante (`update_island_state`, `get_island_state`, `island_control`).
+* 🔄 **Alinhamento de Versão & OTA Sem Cache Antigo (`v0.3.0`):**
+  * Todos os manifestos (`package.json`, `Cargo.toml`, `tauri.conf.json`, `updateStore.ts`) alinhados em `0.3.0`, e `updater.rs` configurado com cabeçalhos `no-cache` para evitar falsos avisos de atualização redundantes.
+
+---
+
+### `v0.2.9` *(Arquitetura Local-First, Recuperação de Senha Segura, Dynamic Island & Otimização de Egress Estilo Spotify)*
 
 * 🔑 **Sistema Completo de Recuperação de Senha (Nativo & In-App):**
   * **Fim do redirecionamento para porta morta (`localhost:3000`):** Infraestrutura do Supabase reconfigurada para roteamento direto ao servidor Axum do Pulsar (`http://localhost:41235/reset-password`).

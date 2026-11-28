@@ -64,6 +64,52 @@ function isGuestUser(userId?: string): boolean {
   return userId.startsWith('guest') || userId === 'guest-local-user';
 }
 
+function mapCloudPlaylistTrackToDto(t: any) {
+  return {
+    id: t.id || `t-${t.youtube_video_id}`,
+    youtube_video_id: t.youtube_video_id,
+    title: t.title,
+    artist_guess: t.artist || t.artist_guess || '',
+    channel_name: t.channel_name || '',
+    duration_seconds: t.duration_seconds || 0,
+    thumbnail_url: t.thumbnail_url || '',
+    audio_stream_cached: false,
+    added_at: t.added_at || new Date().toISOString(),
+    stream_url: `http://127.0.0.1:41235/stream/${t.youtube_video_id}`
+  };
+}
+
+async function fetchAllPlaylistTracksRows(supabase: any, playlistId: string): Promise<any[]> {
+  const PAGE_SIZE = 1000;
+  const rows: any[] = [];
+  for (let page = 0; page < 10; page++) {
+    const from = page * PAGE_SIZE;
+    const { data, error } = await supabase
+      .from('cloud_playlist_tracks')
+      .select('id, playlist_id, youtube_video_id, title, artist, channel_name, duration_seconds, thumbnail_url, position, source_platform, added_at')
+      .eq('playlist_id', playlistId)
+      .order('position', { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+    if (error || !data || data.length === 0) break;
+    rows.push(...data);
+    if (data.length < PAGE_SIZE) break;
+  }
+  return rows;
+}
+
+export async function persistPlaylistTracksToSqlite(playlistId: string, cloudTracks: any[]): Promise<void> {
+  if (!cloudTracks || cloudTracks.length === 0) return;
+  const trackIds: string[] = [];
+  for (const t of cloudTracks) {
+    const trackDto = mapCloudPlaylistTrackToDto(t);
+    const saved = await safeInvoke<any>('save_track_direct', { track: trackDto });
+    trackIds.push(saved?.id || trackDto.id);
+  }
+  if (trackIds.length > 0) {
+    await safeInvoke('set_playlist_tracks', { playlistId, trackIds });
+  }
+}
+
 export const syncEngine = {
   /**
    * Inicia o ciclo de sincronização automática periódica e silenciosa em segundo plano (a cada 30 minutos)
@@ -191,7 +237,12 @@ export const syncEngine = {
         } catch {}
 
         const localPlaylistsInStore = get(playlists);
-        const hasLocalData = localPlaylistsInStore.length > 0;
+        const localTracksInStore = get(allTracks);
+        const syncSchemaKey = `pulsar_sync_v3_${userId}`;
+        const hasSyncedSchemaV3 = localStorage.getItem(syncSchemaKey) === '1';
+        const hasLocalData = hasSyncedSchemaV3 &&
+          (localPlaylistsInStore.length >= (remoteState.cloud_playlists_count || 0)) &&
+          (localTracksInStore.length > 0 || (remoteState.user_library_tracks_count || 0) === 0);
 
         const isUnchanged = localSnapshot &&
           localSnapshot.cloud_playlists_count === remoteState.cloud_playlists_count &&
@@ -214,7 +265,8 @@ export const syncEngine = {
         // ==============================================================================
         // ETAPA 1: SINCRONIZAÇÃO GRANULAR DE PLAYLISTS
         // ==============================================================================
-        const playlistsNeedSync = force || !localSnapshot ||
+        const playlistsNeedSync = force || !hasSyncedSchemaV3 || !localSnapshot ||
+          localPlaylistsInStore.length < (remoteState.cloud_playlists_count || 0) ||
           localSnapshot.cloud_playlists_count !== remoteState.cloud_playlists_count ||
           localSnapshot.cloud_playlists_last_updated !== remoteState.cloud_playlists_last_updated;
 
@@ -286,24 +338,18 @@ export const syncEngine = {
             }
           }
 
-          // Processar playlists próprias: buscar faixas SOMENTE se updated_at mudou
+          // Processar playlists próprias: buscar faixas se updated_at mudou ou SQLite local estiver vazio
           const currentProf = get(currentProfile);
           for (const cp of plList) {
             const lastUpdatedStored = localStorage.getItem(`pulsar_pl_up_${cp.id}`);
-            const playlistNeedsTrackFetch = force || !lastUpdatedStored || lastUpdatedStored !== cp.updated_at;
+            const existingLocalPl = localPlaylistsInStore.find(p => toCanonicalUuid(p.id) === toCanonicalUuid(cp.id));
+            const localMissingTracks = (cp.track_count || 0) > 0 && (!existingLocalPl || (existingLocalPl.track_count || 0) === 0);
+            const playlistNeedsTrackFetch = force || !hasSyncedSchemaV3 || !lastUpdatedStored || lastUpdatedStored !== cp.updated_at || localMissingTracks;
 
             let tracksForPl: any[] = [];
             if (playlistNeedsTrackFetch) {
               console.log(`[Pulsar SyncEngine] 🔄 Baixando faixas atualizadas da playlist '${cp.name}'...`);
-              const { data: fetchedTracks } = await supabase
-                .from('cloud_playlist_tracks')
-                .select('id, playlist_id, youtube_video_id, title, artist, channel_name, duration_seconds, thumbnail_url, position, source_platform, added_at')
-                .eq('playlist_id', cp.id)
-                .order('position', { ascending: true });
-              tracksForPl = fetchedTracks || [];
-              if (cp.updated_at) {
-                localStorage.setItem(`pulsar_pl_up_${cp.id}`, cp.updated_at);
-              }
+              tracksForPl = await fetchAllPlaylistTracksRows(supabase, cp.id);
             }
 
             const playlistObj: Playlist = {
@@ -314,7 +360,7 @@ export const syncEngine = {
               created_at: cp.created_at || new Date().toISOString(),
               is_imported_youtube_playlist: cp.is_imported_youtube_playlist || false,
               source_youtube_playlist_id: cp.source_youtube_playlist_id || null,
-              track_count: cp.track_count || tracksForPl.length,
+              track_count: tracksForPl.length > 0 ? tracksForPl.length : (cp.track_count || existingLocalPl?.track_count || 0),
               total_duration_seconds: cp.total_duration_seconds || 0,
               visibility: cp.visibility || 'public',
               user_id: cp.user_id,
@@ -330,26 +376,10 @@ export const syncEngine = {
               await safeInvoke('upsert_playlist', { playlist: playlistObj });
 
               if (playlistNeedsTrackFetch && tracksForPl.length > 0) {
-                const trackIds: string[] = [];
-                for (const t of tracksForPl) {
-                  const trackDto = {
-                    id: t.id || `t-${t.youtube_video_id}`,
-                    youtube_video_id: t.youtube_video_id,
-                    title: t.title,
-                    artist_guess: t.artist || '',
-                    channel_name: t.channel_name || '',
-                    duration_seconds: t.duration_seconds || 0,
-                    thumbnail_url: t.thumbnail_url || '',
-                    audio_stream_cached: false,
-                    added_at: t.added_at || new Date().toISOString(),
-                    stream_url: `http://127.0.0.1:41235/stream/${t.youtube_video_id}`
-                  };
-                  const saved = await safeInvoke<any>('save_track_direct', { track: trackDto });
-                  trackIds.push(saved?.id || trackDto.id);
-                }
-                if (trackIds.length > 0) {
-                  await safeInvoke('set_playlist_tracks', { playlistId: cp.id, trackIds });
-                }
+                await persistPlaylistTracksToSqlite(cp.id, tracksForPl);
+              }
+              if (playlistNeedsTrackFetch && cp.updated_at) {
+                localStorage.setItem(`pulsar_pl_up_${cp.id}`, cp.updated_at);
               }
             } catch (e) {
               console.warn(`[Supabase Sync] Fallback ao persistir playlist ${cp.name} no SQLite:`, e);
@@ -366,19 +396,13 @@ export const syncEngine = {
               const followDate = followedDatesMap.get(canonicalFpId) || followedDatesMap.get(fp.id);
 
               const lastUpdatedStored = localStorage.getItem(`pulsar_pl_up_${fp.id}`);
-              const extNeedsTrackFetch = force || !lastUpdatedStored || lastUpdatedStored !== fp.updated_at;
+              const existingLocalFp = localPlaylistsInStore.find(p => toCanonicalUuid(p.id) === canonicalFpId);
+              const localMissingExtTracks = (fp.track_count || 0) > 0 && (!existingLocalFp || (existingLocalFp.track_count || 0) === 0);
+              const extNeedsTrackFetch = force || !hasSyncedSchemaV3 || !lastUpdatedStored || lastUpdatedStored !== fp.updated_at || localMissingExtTracks;
 
               let tracksForFp: any[] = [];
               if (extNeedsTrackFetch) {
-                const { data: fetchedExtTracks } = await supabase
-                  .from('cloud_playlist_tracks')
-                  .select('id, playlist_id, youtube_video_id, title, artist, channel_name, duration_seconds, thumbnail_url, position, source_platform, added_at')
-                  .eq('playlist_id', fp.id)
-                  .order('position', { ascending: true });
-                tracksForFp = fetchedExtTracks || [];
-                if (fp.updated_at) {
-                  localStorage.setItem(`pulsar_pl_up_${fp.id}`, fp.updated_at);
-                }
+                tracksForFp = await fetchAllPlaylistTracksRows(supabase, fp.id);
               }
 
               const fpObj: Playlist = {
@@ -390,7 +414,7 @@ export const syncEngine = {
                 followed_at: followDate || fp.created_at || new Date().toISOString(),
                 is_imported_youtube_playlist: fp.is_imported_youtube_playlist || false,
                 source_youtube_playlist_id: fp.source_youtube_playlist_id || null,
-                track_count: fp.track_count || tracksForFp.length,
+                track_count: tracksForFp.length > 0 ? tracksForFp.length : (fp.track_count || existingLocalFp?.track_count || 0),
                 total_duration_seconds: fp.total_duration_seconds || 0,
                 visibility: fp.visibility || 'public',
                 user_id: fp.user_id,
@@ -405,24 +429,10 @@ export const syncEngine = {
               try {
                 await safeInvoke('upsert_playlist', { playlist: fpObj });
                 if (extNeedsTrackFetch && tracksForFp.length > 0) {
-                  const trackIds: string[] = [];
-                  for (const t of tracksForFp) {
-                    const trackDto = {
-                      id: t.id || `t-${t.youtube_video_id}`,
-                      youtube_video_id: t.youtube_video_id,
-                      title: t.title,
-                      artist_guess: t.artist || '',
-                      channel_name: t.channel_name || '',
-                      duration_seconds: t.duration_seconds || 0,
-                      thumbnail_url: t.thumbnail_url || '',
-                      audio_stream_cached: false,
-                      added_at: t.added_at || new Date().toISOString(),
-                      stream_url: `http://127.0.0.1:41235/stream/${t.youtube_video_id}`
-                    };
-                    const saved = await safeInvoke<any>('save_track_direct', { track: trackDto });
-                    trackIds.push(saved?.id || trackDto.id);
-                  }
-                  await safeInvoke('set_playlist_tracks', { playlistId: fp.id, trackIds });
+                  await persistPlaylistTracksToSqlite(fp.id, tracksForFp);
+                }
+                if (extNeedsTrackFetch && fp.updated_at) {
+                  localStorage.setItem(`pulsar_pl_up_${fp.id}`, fp.updated_at);
                 }
               } catch (e) {
                 console.warn('[Pulsar SyncEngine] Falha ao persistir playlist seguida no SQLite:', e);
@@ -480,27 +490,41 @@ export const syncEngine = {
         // ==============================================================================
         // ETAPA 2: DELTA SYNC DE FAIXAS DA BIBLIOTECA (user_library_tracks)
         // ==============================================================================
-        const libraryNeedsSync = force || !localSnapshot ||
+        const libraryNeedsSync = force || !hasSyncedSchemaV3 || !localSnapshot ||
+          (localTracksInStore.length === 0 && (remoteState.user_library_tracks_count || 0) > 0) ||
           localSnapshot.user_library_tracks_count !== remoteState.user_library_tracks_count ||
           localSnapshot.user_library_tracks_last_updated !== remoteState.user_library_tracks_last_updated;
 
         if (libraryNeedsSync) {
-          let libQuery = supabase
-            .from('user_library_tracks')
-            .select('id, user_id, youtube_video_id, title, artist_guess, channel_name, duration_seconds, thumbnail_url, added_at, source_platform, updated_at')
-            .eq('user_id', userId)
-            .order('updated_at', { ascending: false });
-
-          // Se já tínhamos sincronizado antes, busca APENAS o delta incremental (> updated_at)
-          if (!force && localSnapshot?.user_library_tracks_last_updated) {
-            console.log(`[Pulsar SyncEngine] ⚡ Executando Delta Sync de biblioteca (> ${localSnapshot.user_library_tracks_last_updated})...`);
-            libQuery = libQuery.gt('updated_at', localSnapshot.user_library_tracks_last_updated);
+          const PAGE_SIZE = 1000;
+          const useDeltaOnly = !force && hasSyncedSchemaV3 && Boolean(localSnapshot?.user_library_tracks_last_updated) && localTracksInStore.length > 0;
+          if (useDeltaOnly) {
+            console.log(`[Pulsar SyncEngine] ⚡ Executando Delta Sync de biblioteca (> ${localSnapshot!.user_library_tracks_last_updated})...`);
           } else {
-            console.log(`[Pulsar SyncEngine] 📦 Carregando biblioteca inicial em lote...`);
+            console.log(`[Pulsar SyncEngine] 📦 Carregando biblioteca completa em lotes paginados...`);
           }
 
-          const { data: cloudLibTracks, error: libErr } = await libQuery;
-          if (!libErr && cloudLibTracks && cloudLibTracks.length > 0) {
+          const cloudLibTracks: any[] = [];
+          for (let page = 0; page < 20; page++) {
+            const from = page * PAGE_SIZE;
+            let pageQuery = supabase
+              .from('user_library_tracks')
+              .select('id, user_id, youtube_video_id, title, artist_guess, channel_name, duration_seconds, thumbnail_url, added_at, source_platform, updated_at')
+              .eq('user_id', userId)
+              .order('updated_at', { ascending: false })
+              .range(from, from + PAGE_SIZE - 1);
+
+            if (useDeltaOnly && localSnapshot?.user_library_tracks_last_updated) {
+              pageQuery = pageQuery.gt('updated_at', localSnapshot.user_library_tracks_last_updated);
+            }
+
+            const { data: chunk, error: libErr } = await pageQuery;
+            if (libErr || !chunk || chunk.length === 0) break;
+            cloudLibTracks.push(...chunk);
+            if (chunk.length < PAGE_SIZE) break;
+          }
+
+          if (cloudLibTracks.length > 0) {
             console.log(`[Pulsar SyncEngine] 📥 Recebidas ${cloudLibTracks.length} faixas da biblioteca.`);
             const mappedLibTracks: Track[] = cloudLibTracks.map(t => ({
               id: t.id,
@@ -628,6 +652,7 @@ export const syncEngine = {
         // FINALIZAÇÃO: SALVAR SNAPSHOT ATUALIZADO
         // ==============================================================================
         localStorage.setItem(snapshotKey, JSON.stringify(remoteState));
+        localStorage.setItem(syncSchemaKey, '1');
         cloudSyncState.set('synced');
         lastSyncTimestamp.set(new Date());
         console.log(`[Pulsar SyncEngine] ✅ Sincronização Local-First finalizada com sucesso!`);
@@ -900,14 +925,8 @@ export const syncEngine = {
     const canonicalPlId = toCanonicalUuid(playlistId);
 
     try {
-      const { data, error } = await supabase
-        .from('cloud_playlist_tracks')
-        .select('*')
-        .eq('playlist_id', canonicalPlId)
-        .order('position', { ascending: true });
-
-      if (error) throw error;
-      if (!data) return [];
+      const data = await fetchAllPlaylistTracksRows(supabase, canonicalPlId);
+      if (!data || data.length === 0) return [];
 
       return data.map(t => ({
         id: t.id || `t-${t.youtube_video_id}`,

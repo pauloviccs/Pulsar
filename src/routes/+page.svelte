@@ -75,13 +75,21 @@
     isMiniPlayer, 
     isMiniPlayerVideo, 
     hideDynamicIslandOnMinimize, 
-    currentTrack 
+    currentTrack,
+    isPlaying,
+    currentTime,
+    duration,
+    minimizeToTray
   } from '$lib/stores/playerStore';
   import { authActions, currentUser, currentProfile, isAuthModalOpen } from '$lib/stores/authStore';
   import { socialActions } from '$lib/stores/socialStore';
   import { t, currentLocale } from '$lib/i18n';
-  import { safeListen, isTauri } from '$lib/api/tauri';
+  import { safeInvoke, safeListen, isTauri } from '$lib/api/tauri';
   import { get } from 'svelte/store';
+
+  const isIslandPopup =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('island') === '1';
   import type { Track } from '$lib/types';
 
   let searchInput = $state('');
@@ -94,7 +102,25 @@
     searchQuery.set(val);
   }
 
+  $effect(() => {
+    if (isIslandPopup || !isTauri()) return;
+    const tr = $currentTrack;
+    const payload = {
+      track_title: tr?.title || 'Pulsar Desktop',
+      artist: tr ? (tr.artist || tr.artist_guess || tr.channel_name || 'Desconhecido') : 'Pulsar',
+      thumbnail_url: tr?.thumbnail_url || '',
+      is_playing: $isPlaying,
+      current_time: $currentTime || 0,
+      duration: $duration || tr?.duration_seconds || 0,
+      has_track: !!tr,
+      minimize_to_tray: $minimizeToTray
+    };
+    safeInvoke('update_island_state', { payload }).catch(() => {});
+  });
+
   onMount(() => {
+    if (isIslandPopup) return;
+
     libraryActions.initFromBackend();
     authActions.initAuth();
     socialActions.loadFriends();
@@ -105,11 +131,24 @@
     const unsubNotif = notificationActions.subscribeToRealtime();
 
     let unlistenIsland: any = null;
+    let unlistenIslandControl: any = null;
     let unlistenResize: any = null;
 
     safeListen<boolean>('dynamic-island-setting-changed', (event) => {
       hideDynamicIslandOnMinimize.set(event.payload);
     }).then(unsub => { unlistenIsland = unsub; });
+
+    safeListen<string>('island-control', (event) => {
+      if (event.payload === 'expand') {
+        playerActions.toggleMiniPlayer(false);
+      } else if (event.payload === 'play_pause') {
+        playerActions.togglePlay();
+      } else if (event.payload === 'next') {
+        playerActions.next();
+      } else if (event.payload === 'previous') {
+        playerActions.previous();
+      }
+    }).then(unsub => { unlistenIslandControl = unsub; });
 
     // Transição suave para Dynamic Island quando minimizar a janela principal (estilo Apple)
     if (isTauri()) {
@@ -123,7 +162,7 @@
             const inMini = get(isMiniPlayer);
             if (isMin && !isHidden && hasTrack && !inMini) {
               await win.unminimize();
-              playerActions.toggleMiniPlayer(true);
+              playerActions.toggleMiniPlayer(true, false);
             }
           } catch {}
         }).then(unlisten => { unlistenResize = unlisten; });
@@ -139,6 +178,7 @@
       unsubSocial();
       unsubNotif();
       if (unlistenIsland) unlistenIsland();
+      if (unlistenIslandControl) unlistenIslandControl();
       if (unlistenResize) unlistenResize();
       clearTimeout(updateTimer);
     };
@@ -215,6 +255,15 @@
   });
 </script>
 
+{#if isIslandPopup}
+  <div
+    class="w-screen h-screen overflow-hidden bg-transparent p-1.5 flex items-center justify-center"
+    data-tauri-drag-region
+    style="-webkit-app-region: drag;"
+  >
+    <DynamicIslandView isPopupWindow={true} />
+  </div>
+{:else}
 <!-- Splash Screen Inicial Animada com a Nova Identidade -->
 <SplashScreen />
 
@@ -229,7 +278,7 @@
     </div>
   {:else}
     <div 
-      class="w-screen h-screen overflow-hidden bg-transparent p-1 flex items-center justify-center" 
+      class="w-screen h-screen overflow-hidden bg-transparent p-1.5 flex items-center justify-center" 
       data-tauri-drag-region 
       style="-webkit-app-region: drag;"
     >
@@ -771,4 +820,5 @@
     <UpdateModal />
     <UpdateToast />
   </div>
+{/if}
 {/if}
